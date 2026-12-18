@@ -1,69 +1,108 @@
 # SynkPilot
 
-Internal pilot service for procurement payment-terms ingestion and evidence-backed Q&A, built with Python, FastAPI, `psycopg` (v3), and PostgreSQL / Neon.
+**Out-of-order feeds. Withdrawn contracts. Two companies sharing the same supplier names and document IDs. SynkPilot never guesses.**
 
-## Architecture Overview
+SynkPilot is a production-minded Python + FastAPI + PostgreSQL (Neon-ready) service built for procurement teams who need **exact, cited payment terms**—and need the API to say *"insufficient evidence"* or *"conflicting evidence"* whenever answering confidently would be wrong.
 
-- **`POST /events`** (authenticated `feed` role): Atomically ingests one document event per request (`upsert` or `withdraw`), enforcing:
-  - Company isolation derived strictly from the bearer token (never from request body).
-  - Revision ordering: higher revisions update `documents`; older revisions are recorded in `document_events` as `stale` without altering current state. Withdrawals at the highest revision leave a marker so delayed older upserts cannot resurrect the document, while a subsequent higher-revision upsert restores it.
-  - Deduplication & conflict detection:
-    - Same `event_id` + identical payload (key-order insensitive) -> `200 {"status": "retry"}`.
-    - Same `event_id` + changed payload -> `409 Conflict`.
-    - New `event_id` + same `(company_id, document_id, revision)` + same business fields -> `200 {"status": "duplicate_revision"}`.
-    - New `event_id` + same `(company_id, document_id, revision)` + different business fields -> `409 Conflict` (even if the revision is already stale).
-- **`POST /answers`** (authenticated `operations` or `finance` role): Answers `"What are the payment terms?"` (case- and whitespace-insensitive) for a supplier (case-insensitive exact match after trimming) using only the latest revision of visible, non-withdrawn documents:
-  - `operations` sees only `visibility = 'operations'`.
-  - `finance` sees both `operations` and `finance`.
-  - Extracts exact lines matching `Payment terms: net N days.` (`N` positive integer).
-  - Returns `answered` (with `net_days` and `citations`), `insufficient_evidence` (identical shape whether absent or restricted), or `conflicting_evidence` (when visible latest revisions disagree).
-- **`GET /healthz`** & **`GET /readyz`**: Liveness and DB+migration readiness probes.
+![SynkPilot 3D Architecture](docs/architecture-3d.jpg)
 
-## Database Connections & Transaction Design
+---
 
-- **`DIRECT_DATABASE_URL`** (Neon direct endpoint, **without** `-pooler`): Used by `synkpilot-migrate` to apply versioned SQL migrations in `migrations/` (`0001_init.sql`, tracked in `schema_migrations` with SHA-256 checksums).
-- **`DATABASE_URL`** (Neon pooled endpoint **with** `-pooler`, or local Postgres): Used by the FastAPI service via `psycopg_pool.ConnectionPool`.
-- **No session state dependency**:
-  - `db.py` sets `prepare_threshold=None` so server-side prepared statements are disabled on PgBouncer transaction pooling.
-  - `ingest.py` uses `pg_advisory_xact_lock(hashtext(company_id), hashtext(document_id))` (transaction-scoped, automatically released at `COMMIT`/`ROLLBACK`) rather than session-level advisory locks.
+## Why SynkPilot Exists
+
+Real-world document feeds are messy:
+- **Retries & duplicates** hit your ingestion endpoint twice—or arrive with a new `event_id` for the same revision.
+- **Out-of-order revisions** deliver `revision 2` *after* `revision 3` has already landed.
+- **Withdrawals** yank a document at `revision 4`, and delayed `revision 3` updates try to bring it back from the dead.
+- **Multi-tenant collisions** mean *Alder* and *Birch* both have `terms-01` for *Kite Bearings*—with completely different payment terms.
+- **Role-based visibility** means `operations` must never see `finance`-only amendments—and must **never** fall back to an older `operations` revision when the latest revision is restricted.
+
+SynkPilot turns that chaos into deterministic, auditable truth backed by Postgres.
+
+---
+
+## How It Refuses to Be Wrong
+
+### 1. Atomic, Race-Safe Ingestion (`POST /events`)
+Every event is processed inside a single Postgres transaction serialized per `(company_id, document_id)` using `pg_advisory_xact_lock(hashtext(company_id), hashtext(document_id))`:
+
+| Incoming Event Condition | HTTP | Machine Status | Document State |
+| --- | --- | --- | --- |
+| Higher `revision` (`upsert` or `withdraw`) | `200` | `applied` | Replaces `documents` latest state (or writes withdrawal tombstone) |
+| Older `revision` than `latest_revision` | `200` | `stale` | Recorded in `document_events`; `documents` untouched |
+| Same `event_id` + identical payload (any key order) | `200` | `retry` | Idempotent no-op |
+| Same `event_id` + changed payload | `409` | — | Rejected; transaction rolled back |
+| New `event_id` + same `(document_id, revision)` + same business fields | `200` | `duplicate_revision` | Recorded in `document_events`; `documents` untouched |
+| New `event_id` + same `(document_id, revision)` + different business fields | `409` | — | Rejected (even if revision is already stale) |
+
+- **Zero trust in request body tenancy**: `company_id` is derived strictly from the SHA-256-hashed bearer token (`AUTH_TOKENS_JSON`). Unknown fields (such as `company`) are rejected (`422`). Reader tokens cannot ingest (`403`).
+
+### 2. Evidence-Backed Q&A (`POST /answers`)
+Answers `"What are the payment terms?"` (case- and whitespace-insensitive) for a supplier (case-insensitive exact match after trimming):
+- Scans only **latest, non-withdrawn, visible** revisions (`operations` sees `operations`; `finance` sees `operations` + `finance`).
+- Extracts exact lines matching `Payment terms: net N days.` (`N` positive integer).
+- Returns one of three crystal-clear outcomes:
+  - **`answered`**: All visible supporting lines agree → returns `net_days` + exact `citations` (`document_id`, `revision`, `line`).
+  - **`conflicting_evidence`**: Visible latest revisions disagree → returns `net_days: null` + all `citations`.
+  - **`insufficient_evidence`**: No matching visible terms (absent, withdrawn, or restricted—identical response shape so restricted docs never leak existence).
+
+---
+
+## Stack & Key Components
+
+- **API**: FastAPI + Uvicorn + Pydantic v2 (`StrictStr`, `StrictInt`, `extra="forbid"`)
+- **Database**: PostgreSQL 16 / Neon Postgres via `psycopg` v3 + `psycopg_pool`
+- **Migrations**: Versioned SQL in [`migrations/0001_init.sql`](migrations/0001_init.sql) tracked by [`synkpilot-migrate`](src/synkpilot/migrate.py) with SHA-256 checksums in `schema_migrations`
+- **Probes**: `GET /healthz` (liveness) and `GET /readyz` (DB connectivity + migration verification)
+- **Tooling**: `uv`, Docker / Docker Compose, `pytest` (unit + real multi-connection Postgres concurrency tests), `ruff`
+
+### Neon Pooling & Transaction Design
+- **`DIRECT_DATABASE_URL`** (Neon direct endpoint, **without** `-pooler`): Used by `synkpilot-migrate` for DDL migrations.
+- **`DATABASE_URL`** (Neon pooled endpoint **with** `-pooler`, or local Postgres): Used by the FastAPI app.
+- **No session state**: [`db.py`](src/synkpilot/db.py) sets `prepare_threshold=None` (disabling server-side prepared statements for PgBouncer transaction pooling), and [`ingest.py`](src/synkpilot/ingest.py) uses transaction-scoped `pg_advisory_xact_lock`—never session-level locks.
+
+---
 
 ## Secrets Management
 
-Secrets are never stored in source control, `README.md`, or logs:
-- `AUTH_TOKENS_JSON` maps bearer tokens to `{"identity", "company", "role"}` in the runtime environment (or secret manager).
-- Tokens are SHA-256 hashed in memory on startup (`config.py`) and never logged.
-- Generate local demo credentials into `.env` (gitignored):
-  ```bash
+Secrets are **never** stored in source control, `README.md`, or logs:
+- `AUTH_TOKENS_JSON` maps bearer tokens to `{"identity", "company", "role"}` via environment variables / secret manager.
+- Tokens are SHA-256 hashed in memory on startup ([`config.py`](src/synkpilot/config.py)) and never logged.
+- Generate fresh local credentials into `.env` (gitignored):
+  ```powershell
   uv run synkpilot-gen-creds --write-env .env
   ```
 
+---
+
 ## Quickstart (Local Containers)
 
-1. Generate local demo credentials:
-   ```bash
+1. **Generate local demo credentials**:
+   ```powershell
    uv run synkpilot-gen-creds --write-env .env
    ```
-2. Start Postgres, run migrations, and launch the API:
-   ```bash
+2. **Start Postgres, run migrations, and launch the API**:
+   ```powershell
    docker compose up --build -d
    ```
-3. Verify readiness:
-   ```bash
-   curl -s http://localhost:8000/readyz
+3. **Verify readiness**:
+   ```powershell
+   curl.exe -fsS http://localhost:8000/readyz
    ```
-4. Replay the fixture (`fixtures/events.jsonl`):
-   ```bash
+4. **Replay the fixture (`fixtures/events.jsonl`)**:
+   ```powershell
    uv run --env-file .env synkpilot-replay --base-url http://localhost:8000
    ```
-   Line 12 (`evt-010`) intentionally returns `409`; the replay script reports it and continues.
-
-5. Query `POST /answers` (using a reader token from `.env`):
-   ```bash
-   curl -s -X POST http://localhost:8000/answers \
-     -H "Authorization: Bearer <ALDER_OPS_TOKEN>" \
-     -H "Content-Type: application/json" \
+   *(Line 12 `evt-010` intentionally returns `409`; the replay script logs it and continues.)*
+5. **Query `POST /answers`** (using a reader token from `.env`):
+   ```powershell
+   curl.exe -s -X POST http://localhost:8000/answers `
+     -H "Authorization: Bearer <ALDER_OPS_TOKEN>" `
+     -H "Content-Type: application/json" `
      -d '{"supplier":"Kite Bearings","question":"What are the payment terms?"}'
    ```
+
+---
 
 ## Neon Deployment & Migration Rehearsal
 
@@ -71,11 +110,11 @@ Secrets are never stored in source control, `README.md`, or logs:
    ```bash
    neonctl branches create --name rehearsal-0001
    ```
-2. **Run migrations against the branch's direct connection string**:
+2. **Run migrations against the branch's direct URL**:
    ```bash
    DIRECT_DATABASE_URL="postgres://...@ep-...neon.tech/neondb?sslmode=require" uv run synkpilot-migrate
    ```
-3. **Run the container** against Neon's **pooled** connection string (`-pooler`):
+3. **Run the container against Neon's pooled URL (`-pooler`)**:
    ```bash
    docker run --rm -p 8000:8000 \
      -e DATABASE_URL="postgres://...@ep-...-pooler.neon.tech/neondb?sslmode=require" \
@@ -87,20 +126,27 @@ Secrets are never stored in source control, `README.md`, or logs:
    ```bash
    curl -fsS http://localhost:8000/readyz
    ```
-5. **Fallback if Neon/hosting is offline**: Use `docker compose up --build -d` with the local `postgres:16-alpine` service, which runs the exact same `synkpilot-migrate` and container image.
+5. **Offline fallback**: `docker compose up --build -d` runs the identical container image and migration flow against local `postgres:16-alpine`.
+
+---
 
 ## Stopping a Bad Release Without Losing Newly Ingested Records
 
-- **Never** run destructive down-migrations (`DROP TABLE`, `TRUNCATE`) on production.
-- Keep SQL migrations strictly additive and backward-compatible with the previous app version.
-- To halt a bad release: roll back the application container/service revision to the prior known-good image (or scale the bad deployment to zero). All rows committed to `documents` and `document_events` remain intact in Postgres, and any in-flight failed requests can be safely retried by the feed using the same `event_id`.
+- **Never** run destructive down-migrations (`DROP TABLE`, `TRUNCATE`) in production.
+- Keep SQL migrations strictly additive and backward-compatible with the prior app version.
+- Roll back the application container/service revision to the last known-good image (or scale the bad deployment to zero). Committed rows in `documents` and `document_events` remain intact, and failed in-flight requests can be safely retried with the same `event_id`.
 
-## Running Tests
+---
 
-```bash
+## Running Tests & Operations Note
+
+```powershell
 # Unit tests (no DB required)
-uv run pytest tests/test_models.py
+.venv\Scripts\python.exe -m pytest tests/test_models.py -v
 
-# Full integration + real concurrent Postgres tests
-TEST_DATABASE_URL="postgresql://synkpilot:synkpilot@localhost:5432/synkpilot" uv run pytest -v
+# Full integration + real multi-connection Postgres concurrency tests
+$env:TEST_DATABASE_URL="postgresql://synkpilot:synkpilot@localhost:5432/synkpilot"
+.venv\Scripts\python.exe -m pytest -v
 ```
+
+See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for readiness checks, post-deploy error triage, customer answer verification, and key engineering trade-offs.
