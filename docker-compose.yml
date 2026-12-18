@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-synkpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-synkpilot}
+      POSTGRES_DB: ${POSTGRES_DB:-synkpilot}
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-synkpilot} -d ${POSTGRES_DB:-synkpilot}"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    build: .
+    command: ["synkpilot-migrate"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-synkpilot}:${POSTGRES_PASSWORD:-synkpilot}@db:5432/${POSTGRES_DB:-synkpilot}
+      DIRECT_DATABASE_URL: postgresql://${POSTGRES_USER:-synkpilot}:${POSTGRES_PASSWORD:-synkpilot}@db:5432/${POSTGRES_DB:-synkpilot}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-synkpilot}:${POSTGRES_PASSWORD:-synkpilot}@db:5432/${POSTGRES_DB:-synkpilot}
+      DIRECT_DATABASE_URL: postgresql://${POSTGRES_USER:-synkpilot}:${POSTGRES_PASSWORD:-synkpilot}@db:5432/${POSTGRES_DB:-synkpilot}
+      AUTH_TOKENS_JSON: ${AUTH_TOKENS_JSON:-{}}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

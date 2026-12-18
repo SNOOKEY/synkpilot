@@ -1,0 +1,39 @@
+[project]
+name = "synkpilot"
+version = "0.1.0"
+description = "Procurement payment-terms document ingestion and evidence-backed Q&A service"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
+    "psycopg[binary,pool]>=3.2.0,<4.0.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "httpx>=0.27.0,<1.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+    "ruff>=0.8.0,<1.0.0",
+]
+
+[project.scripts]
+synkpilot-migrate = "synkpilot.migrate:main"
+synkpilot-replay = "synkpilot.replay:main"
+synkpilot-gen-creds = "synkpilot.credentials:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/synkpilot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
