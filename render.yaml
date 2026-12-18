@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: synkpilot
+    runtime: docker
+    plan: free
+    # Dockerfile in repo root will be used automatically
+    # Build command runs inside the container during image build
+    # Start command binds to 0.0.0.0:$PORT as required by Render
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_DATABASE_URL
+        sync: false
+      - key: AUTH_TOKENS_JSON
+        sync: false
+      - key: DB_POOL_MIN_SIZE
+        value: "1"
+      - key: DB_POOL_MAX_SIZE
+        value: "10"
+      - key: LOG_LEVEL
+        value: "INFO"
+    # Health check endpoint
+    healthCheckPath: /healthz
+    # Auto-deploy on push to main
+    autoDeploy: true

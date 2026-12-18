@@ -15,4 +15,5 @@ RUN pip install --upgrade pip && pip install .
 
 EXPOSE 8000
 
-CMD ["uvicorn", "synkpilot.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# Render provides PORT env var; default to 8000 for local dev
+CMD ["sh", "-c", "uvicorn synkpilot.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
