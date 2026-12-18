@@ -23,3 +23,9 @@ htmlcov/
 Thumbs.db
 .vscode/
 .idea/
+
+video/audio/
+video/gen_timing.py
+video/beats.md
+video/out/*
+!video/out/final.mp4
