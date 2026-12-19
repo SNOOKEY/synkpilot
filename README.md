@@ -55,7 +55,7 @@ Answers `"What are the payment terms?"` (case- and whitespace-insensitive) for a
 - **API**: FastAPI + Uvicorn + Pydantic v2 (`StrictStr`, `StrictInt`, `extra="forbid"`)
 - **Database**: PostgreSQL 16 / Neon Postgres via `psycopg` v3 + `psycopg_pool`
 - **Migrations**: Versioned SQL in [`migrations/0001_init.sql`](migrations/0001_init.sql) tracked by [`synkpilot-migrate`](src/synkpilot/migrate.py) with SHA-256 checksums in `schema_migrations`
-- **Probes**: `GET /healthz` (liveness) and `GET /readyz` (DB connectivity + migration verification)
+- **Routes & Probes**: `GET /` (status page), `GET /docs` (OpenAPI UI), `GET /healthz` (liveness), and `GET /readyz` (DB connectivity + migration verification)
 - **Tooling**: `uv`, Docker / Docker Compose, `pytest` (unit + real multi-connection Postgres concurrency tests), `ruff`
 
 ### Neon Pooling & Transaction Design
@@ -129,6 +129,11 @@ Secrets are **never** stored in source control, `README.md`, or logs:
    curl -fsS http://localhost:8000/readyz
    ```
 5. **Offline fallback**: `docker compose up --build -d` runs the identical container image and migration flow against local `postgres:16-alpine`.
+
+### Render.com Deployment
+- Configured via [`render.yaml`](render.yaml) using [`Dockerfile`](Dockerfile) (`autoDeploy: true` on `main`).
+- On container startup, `synkpilot-migrate` runs against `DIRECT_DATABASE_URL` before `uvicorn synkpilot.app:app` binds to `0.0.0.0:$PORT`.
+- Live service: `https://synkpilot.onrender.com` (`/`, `/docs`, `/healthz`, `/readyz`).
 
 ---
 

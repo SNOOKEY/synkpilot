@@ -29,6 +29,8 @@ video/gen_timing.py
 video/beats.md
 video/assets/prep/
 video/launch-clip/.hyperframes/
+video/launch-clip/AGENTS.md
+video/launch-clip/CLAUDE.md
 video/out/*
 !video/out/final.mp4
 !video/out/launch_clip.mp4
