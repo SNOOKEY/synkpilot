@@ -6,7 +6,7 @@ SynkPilot is a production-minded Python + FastAPI + PostgreSQL (Neon-ready) serv
 
 ![SynkPilot 3D Architecture](docs/architecture-3d.jpg)
 
-> **Launch Clip:** [Watch `launch_clip.mp4`](video/out/launch_clip.mp4) · **Live Service:** https://synkpilot.onrender.com
+> **Demo Link:** [Watch Full Demo](https://docs.google.com/videos/d/1pRbkuuAVh8diF7n-Q48UjDw16cjrHtQtBiViXANFXb0/play?usp=sharing) · **Launch Clip:** [Watch `launch_clip.mp4`](video/out/launch_clip.mp4) · **Live Service:** https://synkpilot.onrender.com
 
 ---
 
