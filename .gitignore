@@ -27,5 +27,8 @@ Thumbs.db
 video/audio/
 video/gen_timing.py
 video/beats.md
+video/assets/prep/
+video/launch-clip/.hyperframes/
 video/out/*
 !video/out/final.mp4
+!video/out/launch_clip.mp4
