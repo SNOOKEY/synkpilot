@@ -8,6 +8,7 @@ from typing import Annotated
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
 from psycopg_pool import PoolClosed, PoolTimeout, TooManyRequests
 
 from synkpilot.answers import UnsupportedQuestionError, answer_payment_terms
@@ -49,6 +50,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Procurement payment-terms ingestion and evidence-backed Q&A service.",
         lifespan=lifespan,
     )
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def root() -> str:
+        return """<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SynkPilot</title>
+    <style>
+      body { font-family: system-ui, sans-serif; background: #070b12; color: #f8fafc; margin: 0; padding: 48px 24px; }
+      main { max-width: 720px; margin: 0 auto; background: #0f172a; border: 1px solid #1e293b; border-radius: 14px; padding: 32px; }
+      h1 { margin: 0 0 8px; font-size: 28px; }
+      p { color: #94a3b8; line-height: 1.5; }
+      ul { line-height: 1.9; padding-left: 20px; }
+      a { color: #22d3ee; text-decoration: none; }
+      code { background: #1e293b; padding: 2px 6px; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>SynkPilot</h1>
+      <p>Procurement payment-terms ingestion and evidence-backed Q&amp;A service.</p>
+      <ul>
+        <li><a href="/docs">Interactive API Docs (<code>/docs</code>)</a></li>
+        <li><a href="/healthz">Liveness Probe (<code>/healthz</code>)</a></li>
+        <li><a href="/readyz">Readiness Probe (<code>/readyz</code>)</a></li>
+        <li><code>POST /events</code> — Ingest document events (Bearer feed token)</li>
+        <li><code>POST /answers</code> — Query payment terms (Bearer reader token)</li>
+      </ul>
+    </main>
+  </body>
+</html>"""
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
